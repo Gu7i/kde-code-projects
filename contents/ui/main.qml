@@ -646,11 +646,85 @@ PlasmoidItem {
                                         names.push(dockerFiles.get(i, "fileName"))
                                         paths.push(dockerFiles.get(i, "filePath"))
                                     }
+                                    // Orden alfabético pondría docker-compose.dev.yml antes
+                                    // que docker-compose.yml; el archivo base es el que se
+                                    // quiere casi siempre, así que va por default.
+                                    var preferred = ["docker-compose.yml","docker-compose.yaml","compose.yml","compose.yaml"]
+                                    var defIndex = 0
+                                    for (var p = 0; p < preferred.length; p++) {
+                                        var idx = names.indexOf(preferred[p])
+                                        if (idx >= 0) { defIndex = idx; break }
+                                    }
                                     projectItem.composeFileNames     = names
                                     projectItem.composeFilePaths     = paths
-                                    projectItem.selectedComposeIndex = 0
+                                    projectItem.selectedComposeIndex = defIndex
                                     projectItem.selectedProfileIndex = -1
                                     projectItem.checkStatus()
+                                    projectItem.fetchProfiles()
+                                    projectItem.detectActive()
+                                }
+                            }
+
+                            // ── Detección de lo que ya está corriendo ─────────
+                            // Si el compose se levantó antes de abrir el widget (o
+                            // desde la terminal), FILE y PROFILE deben reflejar eso y
+                            // no el default. Docker deja en cada contenedor las
+                            // labels con los archivos usados y el servicio; el
+                            // profile no queda registrado, así que se deduce de qué
+                            // servicios con profile están vivos.
+                            // null = sin detección pendiente; "" = corriendo sin profile (NONE)
+                            property var pendingProfileName: null
+
+                            function detectActive() {
+                                activeSource.connectSource("docker ps --format '{{.Label \"com.docker.compose.project.config_files\"}}|{{.Label \"com.docker.compose.service\"}}' 2>/dev/null")
+                            }
+
+                            P5Support.DataSource {
+                                id: activeSource
+                                engine: "executable"; connectedSources: []
+                                onNewData: (sourceName, data) => {
+                                    disconnectSource(sourceName)
+                                    var lines = data["stdout"].trim().split("\n").filter(l => l.length > 0)
+                                    var fileIdx = -1, services = []
+                                    for (var i = 0; i < lines.length; i++) {
+                                        var parts = lines[i].split("|")
+                                        if (parts.length < 2) continue
+                                        var files = parts[0].split(",")
+                                        for (var j = 0; j < files.length; j++) {
+                                            var k = projectItem.composeFilePaths.indexOf(files[j].trim())
+                                            if (k < 0) continue
+                                            // Con varios -f, vale el primero que sea de este proyecto
+                                            if (fileIdx < 0) fileIdx = k
+                                            if (k === fileIdx) services.push(parts[1].trim())
+                                            break
+                                        }
+                                    }
+                                    if (fileIdx < 0) return   // nada corriendo: se respeta la selección actual
+                                    if (fileIdx !== projectItem.selectedComposeIndex) {
+                                        projectItem.selectedComposeIndex = fileIdx
+                                        projectItem.checkStatus()
+                                    }
+                                    serviceProfilesSource.runningServices = services
+                                    serviceProfilesSource.connectSource("docker compose -f '" + projectItem.composeFilePaths[fileIdx] + "' --profile '*' config --format json 2>/dev/null")
+                                }
+                            }
+
+                            P5Support.DataSource {
+                                id: serviceProfilesSource
+                                engine: "executable"; connectedSources: []
+                                property var runningServices: []
+                                onNewData: (sourceName, data) => {
+                                    disconnectSource(sourceName)
+                                    var cfg
+                                    try { cfg = JSON.parse(data["stdout"]) } catch (e) { return }
+                                    var svcs = (cfg && cfg.services) || {}
+                                    var found = ""
+                                    for (var i = 0; i < runningServices.length && !found; i++) {
+                                        var s = svcs[runningServices[i]]
+                                        if (s && s.profiles && s.profiles.length > 0) found = s.profiles[0]
+                                    }
+                                    // Corriendo sin servicios con profile → NONE
+                                    projectItem.pendingProfileName = found
                                     projectItem.fetchProfiles()
                                 }
                             }
@@ -710,7 +784,10 @@ PlasmoidItem {
                                 onNewData: (sourceName, data) => {
                                     var lines = data["stdout"].trim().split("\n").filter(l => l.length > 0)
                                     projectItem.composeProfiles = lines
-                                    if (projectItem.selectedProfileIndex >= lines.length) projectItem.selectedProfileIndex = -1
+                                    if (projectItem.pendingProfileName !== null) {
+                                        projectItem.selectedProfileIndex = lines.indexOf(projectItem.pendingProfileName)
+                                        projectItem.pendingProfileName = null
+                                    } else if (projectItem.selectedProfileIndex >= lines.length) projectItem.selectedProfileIndex = -1
                                     disconnectSource(sourceName)
                                 }
                             }
@@ -753,7 +830,10 @@ PlasmoidItem {
                                 target: root
                                 function onExpandedChanged() {
                                     if (root.expanded) {
-                                        if (dockerFiles.count > 0 && !projectItem.isStarting) projectItem.checkStatus()
+                                        if (dockerFiles.count > 0 && !projectItem.isStarting) {
+                                            projectItem.checkStatus()
+                                            projectItem.detectActive()
+                                        }
                                     } else {
                                         editorPopup.close(); composePopup.close(); profilePopup.close()
                                         fullRep.draggedIndex = -1; fullRep.dropTargetIndex = -1
