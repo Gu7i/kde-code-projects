@@ -179,57 +179,19 @@ PlasmoidItem {
     compactRepresentation: MouseArea {
         hoverEnabled: true
         onClicked: root.expanded = !root.expanded
-        // "</>" dibujado, no escrito: en mono la barra es más alta que los
-        // ángulos y el conjunto queda desparejo. Con trazos propios los tres
-        // elementos comparten peso y altura, y aguanta cualquier tamaño de panel.
-        Canvas {
-            id: glyph
+        // "</>" en el estilo de línea Gu7i-Selva (contents/icons/codeprojects.svg).
+        Kirigami.Icon {
             anchors.centerIn: parent
-            // 0.8 de la caja: es la proporción que ocupa un icono del tema en el
-            // panel. A caja completa la marca sale más grande que sus vecinas.
-            width:  Math.round(Math.min(parent.width, parent.height) * 0.8)
+            source: Qt.resolvedUrl("../icons/codeprojects.svg")
+            isMask: true
+            color: Kirigami.Theme.textColor
+            // Gu7i-Selva: todos los glifos del panel superior comparten caja
+            // (0.62 del alto del panel, como las mayúsculas del reloj) y tamaño exacto, sin redondear a 16/22.
+            width: Math.round(Math.min(parent.width, parent.height) * 0.62)
             height: width
-
-            // Cantos vivos, como el resto del widget: sin remates redondeados.
-            property color stroke: Kirigami.Theme.textColor
-            onStrokeChanged: requestPaint()
-            onWidthChanged:  requestPaint()
-
+            roundToIconSize: false
             opacity: parent.containsMouse ? 0.7 : 1.0
             Behavior on opacity { NumberAnimation { duration: 100 } }
-
-            onPaint: {
-                var ctx = getContext("2d")
-                var s = width
-                ctx.reset()
-                ctx.strokeStyle = stroke
-                // Redondeado a píxel entero y al peso de Breeze (~2 px a 24 px de
-                // icono): en decimales el antialias engorda el trazo.
-                ctx.lineWidth   = Math.max(1, Math.round(s * 0.075))
-                ctx.lineCap     = "butt"
-                ctx.lineJoin    = "miter"
-
-                var p  = s * 0.11          // aire alrededor
-                var w  = s - 2 * p
-                var h  = w * 0.58          // alto: el mismo para los tres trazos
-                var mid = s / 2
-                var top = mid - h / 2, bot = mid + h / 2
-
-                // Los huecos barra↔ángulo valen ~1.5 veces el grosor del trazo:
-                // menos que eso y los tres elementos se leen como una mancha.
-                ctx.beginPath()
-                ctx.moveTo(p + w * 0.27, top)   // ángulo izquierdo
-                ctx.lineTo(p,            mid)
-                ctx.lineTo(p + w * 0.27, bot)
-
-                ctx.moveTo(p + w * 0.73, top)   // ángulo derecho
-                ctx.lineTo(p + w,        mid)
-                ctx.lineTo(p + w * 0.73, bot)
-
-                ctx.moveTo(p + w * 0.555, top)  // barra
-                ctx.lineTo(p + w * 0.445, bot)
-                ctx.stroke()
-            }
         }
     }
 
