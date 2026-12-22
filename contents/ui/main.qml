@@ -34,6 +34,7 @@ PlasmoidItem {
         readonly property color ink:      "#161a1e"
         readonly property color hover:    root.dark ? "#2a3037" : "#dedacd"
         readonly property color line:     root.dark ? "#343a41" : "#bdb9ab"
+        readonly property color edge:     root.dark ? "#565e68" : "#8f8b7e"   // borde de lo que se puede pulsar
         readonly property color positive: root.dark ? "#35d07f" : "#0b7a42"
         readonly property color negative: root.dark ? "#e05468" : "#b3263c"
         readonly property color footer:   root.dark ? "#101316" : "#dedacd"
@@ -126,6 +127,9 @@ PlasmoidItem {
     compactRepresentation: MouseArea {
         hoverEnabled: true
         onClicked: root.expanded = !root.expanded
+        Accessible.role: Accessible.Button
+        Accessible.name: "Proyectos"
+        Accessible.onPressAction: root.expanded = !root.expanded
         // "</>" en el estilo de línea Gu7i-Selva (contents/icons/codeprojects.svg).
         Kirigami.Icon {
             anchors.centerIn: parent
@@ -204,7 +208,7 @@ PlasmoidItem {
                 Text {
                     Layout.fillWidth: true
                     textFormat: Text.StyledText
-                    text: "DEV PROJECTS <font color='" + root.pal.accent + "'>//</font> " + Plasmoid.configuration.projects.length
+                    text: "PROYECTOS <font color='" + root.pal.accent + "'>//</font> " + Plasmoid.configuration.projects.length
                     font { family: root.pal.cond; pixelSize: 24; weight: Font.ExtraBold; letterSpacing: 0.5 }
                     color: root.pal.text
                 }
@@ -255,7 +259,7 @@ PlasmoidItem {
                 visible: fullRep.searchVisible
                 color: root.pal.footer
                 border.width: 1
-                border.color: searchField.activeFocus ? root.pal.accent : root.pal.line
+                border.color: searchField.activeFocus ? root.pal.accent : root.pal.edge
 
                 RowLayout {
                     anchors { fill: parent; leftMargin: 9; rightMargin: 9 }
@@ -503,11 +507,64 @@ PlasmoidItem {
                                 }
                             }
 
+                            // ── Órdenes de compose (up, down, restart) ────────
+                            // Se espera a que terminen para saber si fallaron: la
+                            // última línea de la salida queda en la tarjeta y
+                            // "Ver en terminal" repite la orden a la vista.
+                            property var  failure: null      // { title, line, cmd }
+                            property bool upRunning: false   // `up` sigue trabajando
+
+                            function run(kind, title, cmd) {
+                                failure = null
+                                jobSource.jobs[cmd + " 2>&1"] = { kind: kind, title: title, cmd: cmd }
+                                jobSource.connectSource(cmd + " 2>&1")
+                            }
+                            function start() {
+                                isRunning  = true
+                                isStarting = true
+                                isExpanded = true
+                                upRunning  = true
+                                startupTimeoutTimer.restart()
+                                run("up", "No arrancó", dockerComposeBase() + " up -d")
+                                fetchContainers()
+                            }
+                            function stop() {
+                                isStarting = false; isLoading = true; isExpanded = false
+                                upRunning  = false
+                                startupTimeoutTimer.stop()
+                                run("down", "No se detuvo", dockerComposeBase(true) + " down")
+                            }
+                            function restartService(name) {
+                                isLoading = true
+                                run("restart", "No se reinició " + name, dockerComposeBase() + " restart " + name)
+                            }
+
                             P5Support.DataSource {
-                                id: downSource
+                                id: jobSource
                                 engine: "executable"; connectedSources: []
-                                onNewData: (sourceName) => {
+                                property var jobs: ({})
+                                onNewData: (sourceName, data) => {
                                     disconnectSource(sourceName)
+                                    var job = jobs[sourceName]
+                                    delete jobs[sourceName]
+                                    if (!job) return
+                                    // Un `up` que Detener dejó a medias no es un fallo.
+                                    if (job.kind === "up" && !projectItem.upRunning) return
+                                    if (job.kind === "up") projectItem.upRunning = false
+                                    if (data["exit code"] === 0) {
+                                        if (job.kind === "up") projectItem.fetchContainers()
+                                        else projectItem.checkStatus()
+                                        return
+                                    }
+                                    var lines = String(data["stdout"] || "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
+                                                .split("\n").map(l => l.trim()).filter(l => l.length > 0)
+                                    projectItem.failure = {
+                                        title: job.title, cmd: job.cmd,
+                                        line: lines.length > 0 ? lines[lines.length - 1]
+                                                               : "Terminó con el código " + data["exit code"]
+                                    }
+                                    projectItem.isStarting = false
+                                    startupTimeoutTimer.stop()
                                     projectItem.checkStatus()
                                 }
                             }
@@ -525,7 +582,7 @@ PlasmoidItem {
                                     }
                                     projectItem.containerList = containers
                                     disconnectSource(sourceName)
-                                    if (projectItem.isStarting && containers.length > 0) {
+                                    if (projectItem.isStarting && !projectItem.upRunning && containers.length > 0) {
                                         var allSettled = containers.every(function(c) {
                                             return c.state === "running" || c.state === "exited" || c.state === "dead"
                                         })
@@ -581,6 +638,8 @@ PlasmoidItem {
                             Timer {
                                 id: startupTimeoutTimer; interval: 60000; repeat: false
                                 onTriggered: {
+                                    // Descargar imágenes puede llevar minutos.
+                                    if (projectItem.upRunning) { restart(); return }
                                     projectItem.isStarting = false
                                     projectItem.isRunning  = projectItem.containerList.some(function(c) { return c.state === "running" })
                                 }
@@ -741,7 +800,8 @@ PlasmoidItem {
                                             visible: fullRep.deleteEnabled
                                             pal: root.pal; danger: true; icon: "trash"; text: "Quitar"
                                             tip: "Quitar de la lista"
-                                            onClicked: root.removeProject(origIndex)
+                                            confirm: true
+                                            onActivated: root.removeProject(origIndex)
                                         }
                                         Btn {
                                             pal: root.pal; icon: "open"; text: "Abrir"
@@ -755,7 +815,7 @@ PlasmoidItem {
                                         Layout.fillWidth: true
                                         Layout.leftMargin: 12; Layout.rightMargin: 10; Layout.topMargin: 4
                                         visible: projectItem.isRunning && projectItem.containerList.length > 0
-                                        text: projectItem.containerList.length + " SVC"
+                                        text: projectItem.containerList.length + (projectItem.containerList.length === 1 ? " SERVICIO" : " SERVICIOS")
                                               + (projectItem.portsList.length > 0 ? "  ·  " + projectItem.portsLabel : "")
                                         color: root.pal.text
                                         HoverHandler { id: portsHov }
@@ -802,7 +862,7 @@ PlasmoidItem {
                                             Layout.minimumWidth: 40
                                             implicitHeight: 26
                                             pal: root.pal; host: fullRep
-                                            options: ["sin profile"].concat(projectItem.composeProfiles)
+                                            options: ["sin perfil"].concat(projectItem.composeProfiles)
                                             currentIndex: projectItem.selectedProfileIndex + 1
                                             locked: projectItem.isLoading || projectItem.isStarting
                                             menuWidth: 160
@@ -817,31 +877,61 @@ PlasmoidItem {
 
                                         Btn {
                                             visible: !projectItem.isLoading && !projectItem.isStarting
-                                            pal: root.pal; icon: "pull"; text: "Pull"
-                                            tip: "Actualizar imágenes"
+                                            pal: root.pal; icon: "pull"; text: "Actualizar"
+                                            tip: "Descargar las imágenes nuevas (docker compose pull)"
                                             onClicked: executable.exec("konsole --workdir '" + projectPath + "' --hold -e sh -c \"" + projectItem.dockerComposeBase() + " pull\"")
                                         }
                                         Btn {
                                             visible: !projectItem.isLoading && !projectItem.isRunning && !projectItem.isStarting
                                             pal: root.pal; primary: true; icon: "play"; text: "Iniciar"
                                             tip: "Iniciar Docker Compose"
-                                            onClicked: {
-                                                projectItem.isRunning  = true
-                                                projectItem.isStarting = true
-                                                projectItem.isExpanded = true
-                                                executable.exec("sh -c \"" + projectItem.dockerComposeBase() + " up -d\"")
-                                                startupTimeoutTimer.restart()
-                                                projectItem.fetchContainers()
-                                            }
+                                            onClicked: projectItem.start()
                                         }
                                         Btn {
                                             visible: !projectItem.isLoading && projectItem.live
                                             pal: root.pal; danger: true; icon: "stop"; text: "Detener"
                                             tip: "Detener Docker Compose"
-                                            onClicked: {
-                                                projectItem.isStarting = false; projectItem.isLoading = true; projectItem.isExpanded = false
-                                                startupTimeoutTimer.stop()
-                                                downSource.connectSource("sh -c \"" + projectItem.dockerComposeBase(true) + " down\"")
+                                            confirm: true
+                                            onActivated: projectItem.stop()
+                                        }
+                                    }
+
+                                    // ── Fallo de la última orden ──────────────
+                                    Rectangle {
+                                        visible: projectItem.failure !== null
+                                        Layout.fillWidth: true
+                                        implicitHeight: failCol.implicitHeight + 16
+                                        color: Qt.alpha(root.pal.negative, 0.14)
+                                        Rectangle { width: parent.width; height: 1; color: root.pal.negative }
+                                        RowLayout {
+                                            anchors { fill: parent; leftMargin: 12; rightMargin: 10 }
+                                            spacing: 6
+                                            ColumnLayout {
+                                                id: failCol
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                Text {
+                                                    text: projectItem.failure ? projectItem.failure.title : ""
+                                                    textFormat: Text.PlainText
+                                                    font { family: root.pal.sans; pixelSize: 13; weight: Font.DemiBold }
+                                                    color: root.pal.text
+                                                }
+                                                Mono {
+                                                    Layout.fillWidth: true
+                                                    text: projectItem.failure ? projectItem.failure.line : ""
+                                                    color: root.pal.text
+                                                    wrapMode: Text.Wrap
+                                                    maximumLineCount: 3
+                                                }
+                                            }
+                                            Btn {
+                                                pal: root.pal; icon: "term"; text: "Ver en terminal"
+                                                tip: "Repetir la orden en una terminal"
+                                                onClicked: executable.exec("konsole --workdir '" + projectPath + "' --hold -e sh -c \"" + projectItem.failure.cmd + "\"")
+                                            }
+                                            Btn {
+                                                pal: root.pal; icon: "x"; tip: "Descartar el aviso"
+                                                onClicked: projectItem.failure = null
                                             }
                                         }
                                     }
@@ -937,7 +1027,7 @@ PlasmoidItem {
                                                                     var name = svcRow.svc.service
                                                                     var konsole = "konsole --workdir '" + projectPath + "'"
                                                                     if (modelData.id === "log") executable.exec(konsole + " --hold -e sh -c \"" + base + " logs -f " + name + "\"")
-                                                                    else if (modelData.id === "restart") { projectItem.isLoading = true; executable.exec("sh -c \"" + base + " restart " + name + "\"") }
+                                                                    else if (modelData.id === "restart") projectItem.restartService(name)
                                                                     else if (modelData.id === "term") executable.exec(konsole + " -e sh -c \"" + base + " exec " + name + " sh\"")
                                                                     else if (modelData.id === "box") executable.exec(konsole + " --hold -e sh -c \"" + base + " build " + name + "\"")
                                                                     else {

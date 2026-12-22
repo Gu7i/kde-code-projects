@@ -26,13 +26,20 @@ MouseArea {
     hoverEnabled: true
     cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     onClicked: menu.open()
+    activeFocusOnTab: enabled
+    Accessible.role: Accessible.ComboBox
+    Accessible.name: text
+    Accessible.onPressAction: menu.open()
+    Keys.onReturnPressed: menu.open()
+    Keys.onEnterPressed: menu.open()
+    Keys.onSpacePressed: menu.open()
 
     Rectangle {
         anchors.fill: parent
         visible: pick.choosable
         color: pick.containsMouse ? pick.pal.hover : "transparent"
-        border.width: 1
-        border.color: menu.visible ? pick.pal.accent : pick.containsMouse ? pick.pal.muted : pick.pal.line
+        border.width: pick.activeFocus ? 2 : 1
+        border.color: menu.visible ? pick.pal.accent : pick.activeFocus ? pick.pal.text : pick.containsMouse ? pick.pal.muted : pick.pal.edge
     }
     Text {
         id: label
@@ -57,6 +64,9 @@ MouseArea {
         id: menu
         width: pick.menuWidth
         padding: 1
+        focus: true
+        onOpened: { list.currentIndex = Math.max(0, pick.currentIndex); list.forceActiveFocus() }
+        onClosed: pick.forceActiveFocus()
         onAboutToShow: {
             const need  = pick.options.length * pick.itemH + 2
             const top   = pick.mapToItem(pick.host, 0, 0).y
@@ -68,6 +78,11 @@ MouseArea {
         }
         background: Rectangle { color: pick.pal.footer; border.width: 1; border.color: pick.pal.line }
         contentItem: ListView {
+            id: list
+            function choose() { const i = currentIndex; menu.close(); if (i !== pick.currentIndex) pick.picked(i) }
+            Keys.onReturnPressed: choose()
+            Keys.onEnterPressed: choose()
+            Keys.onSpacePressed: choose()
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             model: pick.options
@@ -80,10 +95,13 @@ MouseArea {
                 height: pick.itemH
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                Accessible.role: Accessible.ListItem
+                Accessible.name: modelData
+                Accessible.onPressAction: clicked(null)
                 onClicked: { menu.close(); if (!current) pick.picked(index) }
                 Rectangle {
                     anchors.fill: parent
-                    color: item.containsMouse ? pick.pal.hover : "transparent"
+                    color: item.containsMouse || item.ListView.isCurrentItem ? pick.pal.hover : "transparent"
                 }
                 Rectangle { visible: item.current; width: 2; height: parent.height; color: pick.pal.accent }
                 Text {
